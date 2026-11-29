@@ -835,6 +835,21 @@ def test_trumf_fetch_match_and_page(web, monkeypatch):
     assert page.status == 200 and "Kaffe filtermalt" in page.text and "Meny" in page.text
     assert "Not counted here, not grocery stores:\n    Trumf Netthandel (web shops) 899 kr (1)" in page.text
     assert "1 357" in page.text and "2 256" not in page.text     # the month: Kiwi and Meny, not the web shop
+    assert '<a href="/groceries/month?m=2026-11">11/2026</a>' in page.text
+
+    async def month_pages():
+        c = Client(app, client_ip="192.168.1.20")
+        return (await c.get("/groceries/month?m=2026-11"), await c.get("/groceries/month?m=2026-10"),
+                await c.get("/groceries/month?m=nonsense"))
+    month, empty, bad = run(month_pages())
+    assert month.status == 200 and "Groceries, November 2026" in month.text
+    assert "1 357 kr</strong> in 2 purchases" in month.text
+    assert "KIWI Eksempelveien" in month.text and "MENY Eksempelsenteret" in month.text
+    assert "Eksempel Nettbutikk" not in month.text                  # a web shop is not groceries
+    assert "Kaffe filtermalt" in month.text and "Dobbel bonus fisk" in month.text
+    assert month.text.count('<details class="receipt">') == 2
+    assert empty.status == 200 and "No grocery purchases this month." in empty.text
+    assert bad.status == 303
     # The login ends: one alert, however many days it stays ended
     assert run(trumf.run(conn, client=trumf_pages.FakeSite(ended=True), delay=0))["status"] == "session ended"
     run(trumf.run(conn, client=trumf_pages.FakeSite(ended=True), delay=0))

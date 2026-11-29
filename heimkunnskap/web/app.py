@@ -82,6 +82,7 @@ class Web:
         self.templates.env.filters["kr"] = fmt_kr
         self.templates.env.filters["kr0"] = fmt_kr0
         self.templates.env.filters["when"] = fmt_when
+        self.templates.env.filters["qty"] = fmt_qty
 
     # -- plumbing
 
@@ -324,6 +325,58 @@ class Web:
                    FROM report.trumf_purchases""")
         return self.render(request, "trumf.html", months=months, session=session, monthly=monthly,
                            chains=chains, products=products, used=used, counts=counts)
+
+    async def trumf_month(self, request: Request) -> Response:
+        """One month of grocery purchases: per store, the products, and each
+        receipt with its lines."""
+        try:
+            year, mon = (int(x) for x in (request.query_params.get("m") or "").split("-"))
+            start = date(year, mon, 1)
+        except ValueError:
+            return RedirectResponse("/groceries", status_code=303)
+        end = date(year + (mon == 12), mon % 12 + 1, 1)
+        pool = await self.pool()
+        async with pool.acquire() as conn:
+            purchases = await conn.fetch(
+                """SELECT * FROM report.trumf_purchases
+                   WHERE category = 'ACCRUAL' AND grocery AND day >= $1 AND day < $2
+                   ORDER BY at DESC""", start, end)
+            lines = await conn.fetch(
+                """SELECT batch_id, line_no, product, quantity, unit, amount, bonus, bonus_rules
+                   FROM report.trumf_lines WHERE grocery AND day >= $1 AND day < $2
+                   ORDER BY batch_id, line_no""", start, end)
+            products = await conn.fetch(
+                """SELECT product, count(DISTINCT batch_id) AS purchases, sum(quantity) AS quantity,
+                          min(unit) AS unit, sum(amount) AS amount
+                   FROM report.trumf_lines WHERE grocery AND day >= $1 AND day < $2 AND amount > 0
+                   GROUP BY product ORDER BY sum(amount) DESC LIMIT 25""", start, end)
+            stores = await conn.fetch(
+                """SELECT store, partner_name, count(*) AS purchases, sum(amount) AS amount
+                   FROM report.trumf_purchases
+                   WHERE category = 'ACCRUAL' AND grocery AND day >= $1 AND day < $2
+                   GROUP BY 1, 2 ORDER BY sum(amount) DESC""", start, end)
+            # The months before, to compare with: the twelve before this one
+            usual = await conn.fetchval(
+                """SELECT round(avg(amount), 0) FROM (
+                       SELECT date_trunc('month', day) AS m, sum(amount) AS amount
+                       FROM report.trumf_purchases
+                       WHERE category = 'ACCRUAL' AND grocery AND day >= $1::date - interval '12 months'
+                         AND day < $1::date GROUP BY 1) x""", start)
+            months_with = await conn.fetch(
+                """SELECT DISTINCT date_trunc('month', day)::date AS m FROM report.trumf_purchases
+                   WHERE category = 'ACCRUAL' AND grocery ORDER BY 1""")
+        by_batch: dict = {}
+        for line in lines:
+            by_batch.setdefault(line["batch_id"], []).append(line)
+        have = [r["m"] for r in months_with]
+        before = [m for m in have if m < start]
+        after = [m for m in have if m > start]
+        return self.render(request, "trumf_month.html", month=start, purchases=purchases,
+                           lines=by_batch, products=products, stores=stores, usual=usual,
+                           total=sum(p["amount"] for p in purchases),
+                           bonus=sum(p["bonus"] for p in purchases),
+                           savings=sum(p["savings"] for p in purchases),
+                           prev=before[-1] if before else None, next=after[0] if after else None)
 
     async def business_page(self, request: Request) -> Response:
         from .. import business
@@ -799,6 +852,16 @@ def fmt_kr0(value) -> str:
     return f"{round(float(value)):,}".replace(",", " ").replace("-", "−")
 
 
+def fmt_qty(value, unit=None) -> str:
+    """A receipt quantity: a count for items, kilos with a decimal comma."""
+    if value is None:
+        return ""
+    if (unit or "EA").upper() == "EA" and float(value) == int(value):
+        return str(int(value))
+    text = f"{float(value):.3f}".rstrip("0").rstrip(".").replace(".", ",")
+    return f"{text} {(unit or '').lower()}".strip()
+
+
 def fmt_when(value) -> str:
     if value is None:
         return ""
@@ -830,6 +893,7 @@ def create_app(secret: str | None = None, **kwargs) -> Starlette:
         Route("/tax", web.tax_page),
         Route("/points", web.points_page),
         Route("/groceries", web.trumf_page),
+        Route("/groceries/month", web.trumf_month),
         Route("/business", web.business_page),
         Route("/business", web.business_post, methods=["POST"]),
         Route("/categories/rules", web.category_rule_post, methods=["POST"]),

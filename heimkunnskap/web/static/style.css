@@ -144,3 +144,11 @@ tr.strong td { font-weight: 600; }
 .viz-legend li { display: flex; align-items: center; gap: 0.35rem; }
 .viz-legend svg { width: 10px; height: 10px; }
 .viz-figures { font-size: 0.92rem; margin: 0.25rem 0 0; }
+
+/* A receipt that opens in place (Groceries, a month) */
+details.receipt { border-top: 1px solid var(--line); padding: 0.4rem 0; }
+details.receipt summary { cursor: pointer; display: flex; justify-content: space-between; gap: 1rem; list-style: none; }
+details.receipt summary::-webkit-details-marker { display: none; }
+details.receipt summary > span:first-child::before { content: "▸"; display: inline-block; width: 1.1em; color: var(--muted); }
+details.receipt[open] summary > span:first-child::before { content: "▾"; }
+details.receipt table { margin: 0.4rem 0 0.2rem; }

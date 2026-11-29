@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% set MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August",
+                 "September", "October", "November", "December"] %}
+{% block title %}Groceries {{ month.strftime('%m/%Y') }} · Heimkunnskap{% endblock %}
+{% block content %}
+<p class="muted"><a href="/groceries">Groceries</a> ›
+  {% if prev %}<a href="/groceries/month?m={{ prev.strftime('%Y-%m') }}">‹ {{ MONTHS[prev.month - 1] }} {{ prev.year }}</a>{% endif %}
+  {% if prev and next %} · {% endif %}
+  {% if next %}<a href="/groceries/month?m={{ next.strftime('%Y-%m') }}">{{ MONTHS[next.month - 1] }} {{ next.year }} ›</a>{% endif %}</p>
+<h1>Groceries, {{ MONTHS[month.month - 1] }} {{ month.year }}</h1>
+
+{% if not purchases %}
+<section class="card"><p>No grocery purchases this month.</p></section>
+{% else %}
+<section class="card" id="summary">
+  <p class="viz-figures"><strong>{{ total|kr0 }} kr</strong> in {{ purchases|length }} purchase{{ "s" if purchases|length != 1 }},
+    {{ (total / purchases|length)|kr0 }} kr on average. Trumf bonus {{ bonus|kr }} kr{% if savings %}, discounts {{ savings|kr0 }} kr{% endif %}.
+    {% if usual %}The twelve months before averaged {{ usual|kr0 }} kr
+      ({{ "%+d"|format(((total - usual) / usual * 100)|round|int) }} %).{% endif %}</p>
+</section>
+
+<section class="card" id="stores">
+  <h2>Per store</h2>
+  <table>
+    <tr><th>Store</th><th class="num">Purchases</th><th class="num">Amount</th><th class="num">Share</th></tr>
+    {% for s in stores %}
+    <tr><td>{{ s.store }}</td><td class="num">{{ s.purchases }}</td><td class="num">{{ s.amount|kr0 }}</td>
+        <td class="num">{{ (s.amount / total * 100)|round|int if total else 0 }} %</td></tr>
+    {% endfor %}
+  </table>
+</section>
+
+{% if products %}
+<section class="card" id="products">
+  <h2>What the money went to</h2>
+  <table>
+    <tr><th>Product</th><th class="num">Purchases</th><th class="num">Quantity</th><th class="num">Amount</th></tr>
+    {% for p in products %}
+    <tr><td>{{ p.product }}</td><td class="num">{{ p.purchases }}</td>
+        <td class="num">{{ p.quantity|qty(p.unit) }}</td>
+        <td class="num">{{ p.amount|kr0 }}</td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endif %}
+
+<section class="card" id="receipts">
+  <h2>Purchases</h2>
+  <p class="muted">Open a purchase to see its receipt.</p>
+  {% for p in purchases %}
+  <details class="receipt">
+    <summary><span>{{ p.day.strftime('%d.%m.%Y') }} {{ (p.at|when)[11:] }} · {{ p.store }}</span>
+      <span class="num">{{ p.amount|kr }} kr</span></summary>
+    {% set rows = lines.get(p.batch_id, []) %}
+    {% if rows %}
+    <table>
+      <tr><th>Product</th><th class="num">Quantity</th><th class="num">Amount</th><th class="num">Bonus</th></tr>
+      {% for l in rows %}
+      <tr><td>{{ l.product }}{% if l.bonus_rules and 'grunnbonus' not in l.bonus_rules|lower %}<br><span class="muted">{{ l.bonus_rules }}</span>{% endif %}</td>
+          <td class="num">{{ l.quantity|qty(l.unit) }}</td>
+          <td class="num">{{ l.amount|kr }}</td><td class="num">{{ l.bonus|kr }}</td></tr>
+      {% endfor %}
+    </table>
+    {% elif p.has_receipt %}
+    <p class="muted">The receipt has not been read yet; the next fetch reads it.</p>
+    {% else %}
+    <p class="muted">Trumf has no receipt for this purchase.</p>
+    {% endif %}
+    <p class="muted">Trumf bonus {{ p.bonus|kr }} kr{% if p.paid_with %} · paid with {{ p.paid_with }}{% endif %}</p>
+  </details>
+  {% endfor %}
+</section>
+{% endif %}
+{% endblock %}
