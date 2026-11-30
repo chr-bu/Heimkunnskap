@@ -195,21 +195,27 @@ def test_categories_page_and_rules(web):
     async def go():
         c = Client(app, client_ip="192.168.1.20")
         await upload(c, [("files", "aktivitet.xlsx", AMEX), ("files", "dnb.xlsx", DNB)])
-        page = await c.get("/categories?year=2026")
+        # The payees in Other and the rules are on the overview
+        page = await c.get("/?year=2026")
         csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
         form = {"content-type": "application/x-www-form-urlencoded"}
         bad = await c.post("/categories/rules", headers=form,
                            body=f"csrf={csrf}&pattern=(oops&category=X&priority=5")
-        after_bad = await c.get("/categories?year=2026")
+        after_bad = await c.get("/")
         good = await c.post("/categories/rules", headers=form,
-                            body=f"csrf={csrf}&pattern=testkafe&category=Eating+out&priority=5")
+                            body=f"csrf={csrf}&pattern=testkafe&category=Eating+out&priority=5"
+                                 "&back=other")
+        await c.get("/")
         after = await c.get("/categories?year=2026")
         return page, bad, after_bad, good, after
     page, bad, after_bad, good, after = run(go())
-    assert page.status == 200 and "Largest payees in Other" in page.text
+    assert page.status == 200 and "Largest payees in Other, 2026" in page.text
+    assert 'id="rules"' in page.text and 'name="back" value="other"' in page.text
     assert "TESTKAFE AS" in page.text or "Other" in page.text
-    assert bad.status == 303 and "Not saved: not a valid pattern" in after_bad.text
-    assert good.status == 303 and "Rule saved for Eating out" in after.text
+    assert bad.status == 303 and bad.headers["location"] == "/#rules"
+    assert "Not saved: not a valid pattern" in after_bad.text
+    assert good.status == 303 and good.headers["location"] == "/#other"
+    assert "Largest payees in Other" not in after.text and "By month" in after.text
     cat = run(conn.fetchval("SELECT category FROM report.transactions "
                             "WHERE description LIKE 'TESTKAFE%' LIMIT 1"))
     assert cat == "Eating out"
@@ -241,6 +247,24 @@ def test_categories_page_and_rules(web):
     assert one_payee.status == 200 and f": {payee}" in one_payee.text and "Largest payees" not in one_payee.text
     assert empty_month.status == 200 and "No payments." in empty_month.text
     assert missing.status == 404 and bad.status == 200
+
+    # By month: a row per category, a column per month, linked to the payments
+    async def months():
+        c = Client(app, client_ip="192.168.1.20")
+        return (await c.get("/categories/months?year=2026"),
+                await c.get("/categories/months?year=1990"),
+                await c.get("/categories/months?year=x"))
+    by_month, none, odd = run(months())
+    m = txn["booking_date"].month
+    assert by_month.status == 200 and "Spending by category and month, 2026" in by_month.text
+    assert f'/category?name=Eating%20out&amp;year=2026&amp;month={m}"' in by_month.text
+    assert "heat-4" in by_month.text and ">Jan</th>" in by_month.text
+    spent = run(conn.fetchval("SELECT sum(spending) FROM report.category_monthly "
+                              "WHERE extract(year FROM month) = 2026"))
+    assert f"{round(spent):,}".replace(",", "\u00a0") in by_month.text \
+        or f"{round(spent):,}".replace(",", " ") in by_month.text
+    assert none.status == 200 and "No spending in 1990" in none.text
+    assert odd.status == 200
 
 
 def test_interest_netted_out_of_a_rammelan_payment(web):

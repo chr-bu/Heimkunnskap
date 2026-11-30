@@ -152,3 +152,14 @@ details.receipt summary::-webkit-details-marker { display: none; }
 details.receipt summary > span:first-child::before { content: "▸"; display: inline-block; width: 1.1em; color: var(--muted); }
 details.receipt[open] summary > span:first-child::before { content: "▾"; }
 details.receipt table { margin: 0.4rem 0 0.2rem; }
+
+/* Category-by-month table: one hue, light to dark, each row against its own largest month */
+p.tabs { margin: -0.4rem 0 1rem; }
+p.tabs strong { font-weight: 600; }
+table.heatmap td.num a { color: inherit; text-decoration: none; }
+table.heatmap td.num a:hover { text-decoration: underline; }
+.heat-1 { background: color-mix(in srgb, var(--series-1) 10%, transparent); }
+.heat-2 { background: color-mix(in srgb, var(--series-1) 20%, transparent); }
+.heat-3 { background: color-mix(in srgb, var(--series-1) 32%, transparent); }
+.heat-4 { background: color-mix(in srgb, var(--series-1) 45%, transparent); }
+table.heatmap td.num, table.heatmap th.num { padding-left: 0.5rem; padding-right: 0.5rem; }

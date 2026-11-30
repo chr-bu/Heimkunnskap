@@ -1,0 +1,4 @@
+<p class="tabs">
+  {% if view == 'totals' %}<strong>Totals</strong>{% else %}<a href="/categories?year={{ year }}">Totals</a>{% endif %}
+  · {% if view == 'months' %}<strong>By month</strong>{% else %}<a href="/categories/months?year={{ year }}">By month</a>{% endif %}
+</p>

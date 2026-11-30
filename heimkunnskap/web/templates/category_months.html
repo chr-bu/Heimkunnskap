@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Categories by month · Heimkunnskap{% endblock %}
+{% block content %}
+{% set names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] %}
+<h1>Spending by category and month, {{ year }}</h1>
+{% include "categories_nav.html" %}
+
+<section class="card" id="months">
+  {% if table %}
+  <table class="heatmap">
+    <tr><th>Category</th>
+      {% for m in months %}<th class="num">{{ names[m - 1] }}</th>{% endfor %}
+      <th class="num">Total</th><th class="num">Per month</th></tr>
+    {% for r in table %}
+    <tr><td><a href="/category?name={{ r.category|urlencode }}&amp;year={{ year }}">{{ r.category }}</a></td>
+      {% for m, c, h in r.cells %}
+      <td class="num{% if h %} heat-{{ h }}{% endif %}">{% if c and c.spending %}<a href="/category?name={{ r.category|urlencode }}&amp;year={{ year }}&amp;month={{ m }}" title="{{ r.category }}, {{ names[m - 1] }} {{ year }}: {{ c.spending|kr }} kr, {{ c.n }} payments">{{ c.spending|kr0 }}</a>{% endif %}</td>
+      {% endfor %}
+      <td class="num">{{ r.total|kr0 }}</td><td class="num">{{ r.average|kr0 }}</td></tr>
+    {% endfor %}
+    <tr class="strong"><td>Total</td>
+      {% for t in month_totals %}<td class="num">{% if t %}{{ t|kr0 }}{% endif %}</td>{% endfor %}
+      <td class="num">{{ total|kr0 }}</td><td class="num">{{ average|kr0 }}</td></tr>
+  </table>
+  <p class="muted">
+    <a href="/categories/months?year={{ year - 1 }}">{{ year - 1 }}</a>{% if year < now_year %} ·
+    <a href="/categories/months?year={{ year + 1 }}">{{ year + 1 }}</a>{% endif %} ·
+    Kroner. The shading compares each category's months with its own largest month, so a
+    darker cell is a heavy month for that category. Click an amount for the payments.
+    Per month is the year's total over the months shown.</p>
+  {% else %}
+  <p class="muted">No spending in {{ year }}. <a href="/categories/months?year={{ year - 1 }}">{{ year - 1 }}</a></p>
+  {% endif %}
+</section>
+{% endblock %}

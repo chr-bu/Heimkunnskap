@@ -130,7 +130,7 @@ class Web:
 
     def render(self, request: Request, name: str, status_code: int = 200, **ctx) -> Response:
         ctx.update(csrf=self.csrf(request), flashes=request.session.pop("flash", []),
-                   version=__version__)
+                   version=__version__, now_year=datetime.now().year)
         return self.templates.TemplateResponse(request, name, ctx, status_code=status_code)
 
     def client_ip(self, request: Request) -> str | None:
@@ -154,8 +154,10 @@ class Web:
     # -- pages
 
     async def home(self, request: Request) -> Response:
+        year = self.year(request)
         pool = await self.pool()
         async with pool.acquire() as conn:
+            rules = await self.category_rules(conn, year)
             consents = await conn.fetch(
                 "SELECT * FROM report.consents ORDER BY bank, valid_until DESC")
             accounts = await conn.fetch(
@@ -173,7 +175,7 @@ class Web:
         running = any(not t.done() for t in self.tasks)
         return self.render(request, "index.html", consents=consents, accounts=accounts,
                            imports=imports, banks=banks, running=running,
-                           warn_days=settings.consent_warn_days)
+                           warn_days=settings.consent_warn_days, year=year, **rules)
 
     async def consent_label_post(self, request: Request) -> Response:
         data = await self.form(request)
@@ -447,36 +449,83 @@ class Web:
                 self.flash(request, "error", f"Not saved: {exc}.")
         return RedirectResponse(back, status_code=303)
 
-    async def categories_page(self, request: Request) -> Response:
+    @staticmethod
+    def year(request: Request) -> int:
         try:
-            year = int(request.query_params.get("year") or datetime.now().year)
+            return int(request.query_params.get("year") or datetime.now().year)
         except ValueError:
-            year = datetime.now().year
+            return datetime.now().year
+
+    @staticmethod
+    async def category_rules(conn, year: int) -> dict:
+        """The category rules, and the largest payees left in Other with a
+        rule suggested for each (on the overview)."""
+        rules = await conn.fetch(
+            """SELECT r.id, r.pattern, r.priority, c.name AS category,
+                      (SELECT count(*) FROM txn_category tc WHERE tc.rule_id = r.id) AS matches
+               FROM category_rule r JOIN category c ON c.id = r.category_id
+               ORDER BY r.priority, r.id""")
+        names = [r["name"] for r in await conn.fetch(
+            "SELECT name FROM category ORDER BY sort_order, name")]
+        other = await conn.fetch(
+            """SELECT coalesce(t.counterparty, split_part(t.description, ',', 1)) AS payee,
+                      count(*) AS n, round(-sum(t.amount_minor) / 100.0, 2) AS spending
+               FROM txn_category tc JOIN txn t ON t.id = tc.txn_id
+               JOIN category c ON c.id = tc.category_id
+               WHERE c.name = $1 AND extract(year FROM t.booking_date) = $2
+               GROUP BY 1 ORDER BY 3 DESC LIMIT 30""", categories.OTHER, year)
+        suggestions = [dict(o, pattern=re.escape(" ".join(str(o["payee"]).lower().split())[:60]))
+                       for o in other]
+        return {"rules": rules, "names": names, "other": suggestions,
+                "other_name": categories.OTHER}
+
+    async def categories_page(self, request: Request) -> Response:
+        year = self.year(request)
         pool = await self.pool()
         async with pool.acquire() as conn:
             totals = await conn.fetch(
                 """SELECT category, sum(spending) AS spending, sum(transactions) AS n
                    FROM report.category_monthly WHERE extract(year FROM month) = $1
                    GROUP BY category, sort_order ORDER BY sum(spending) DESC""", year)
-            rules = await conn.fetch(
-                """SELECT r.id, r.pattern, r.priority, c.name AS category,
-                          (SELECT count(*) FROM txn_category tc WHERE tc.rule_id = r.id) AS matches
-                   FROM category_rule r JOIN category c ON c.id = r.category_id
-                   ORDER BY r.priority, r.id""")
-            names = [r["name"] for r in await conn.fetch(
-                "SELECT name FROM category ORDER BY sort_order, name")]
-            other = await conn.fetch(
-                """SELECT coalesce(t.counterparty, split_part(t.description, ',', 1)) AS payee,
-                          count(*) AS n, round(-sum(t.amount_minor) / 100.0, 2) AS spending
-                   FROM txn_category tc JOIN txn t ON t.id = tc.txn_id
-                   JOIN category c ON c.id = tc.category_id
-                   WHERE c.name = $1 AND extract(year FROM t.booking_date) = $2
-                   GROUP BY 1 ORDER BY 3 DESC LIMIT 30""", categories.OTHER, year)
         total = sum(t["spending"] or 0 for t in totals)
-        suggestions = [dict(o, pattern=re.escape(" ".join(str(o["payee"]).lower().split())[:60]))
-                       for o in other]
         return self.render(request, "categories.html", year=year, totals=totals, total=total,
-                           rules=rules, names=names, other=suggestions, other_name=categories.OTHER)
+                           view="totals")
+
+    async def category_months(self, request: Request) -> Response:
+        """Spending per category and month, a year at a time, shaded by
+        each category's own largest month."""
+        year = self.year(request)
+        today = datetime.now(ZoneInfo(settings.timezone)).date()
+        pool = await self.pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                """SELECT category, extract(month FROM month)::int AS month,
+                          sum(spending) AS spending, sum(transactions) AS n
+                   FROM report.category_monthly WHERE extract(year FROM month) = $1
+                   GROUP BY 1, 2""", year)
+        # The months so far this year; a past year has all twelve
+        last = today.month if year == today.year else 12 if year < today.year else 0
+        last = max([last] + [r["month"] for r in rows])
+        months = list(range(1, last + 1))
+        cells: dict[str, dict[int, dict]] = {}
+        for r in rows:
+            cells.setdefault(r["category"], {})[r["month"]] = r
+        table = []
+        for name, by_month in cells.items():
+            total = sum(c["spending"] or 0 for c in by_month.values())
+            peak = max([c["spending"] or 0 for c in by_month.values()] + [0])
+            table.append({
+                "category": name, "total": total,
+                "average": total / len(months) if months else 0,
+                "cells": [(m, by_month.get(m), heat(by_month[m]["spending"], peak)
+                           if m in by_month else 0) for m in months]})
+        table.sort(key=lambda r: r["total"], reverse=True)
+        month_totals = [sum((r["cells"][i][1] or {}).get("spending") or 0 for r in table)
+                        for i in range(len(months))]
+        total = sum(month_totals)
+        return self.render(request, "category_months.html", year=year, months=months,
+                           table=table, month_totals=month_totals, total=total,
+                           average=total / len(months) if months else 0, view="months")
 
     async def category_items(self, request: Request) -> Response:
         """One category's payments: by month, by payee, and each item."""
@@ -541,6 +590,8 @@ class Web:
     async def category_rule_post(self, request: Request) -> Response:
         data = await self.form(request)
         rid = request.path_params.get("rid")
+        # The forms are on the overview: back to the rules, or to the payees in Other
+        back = "/#other" if data.get("back") == "other" else "/#rules"
         pool = await self.pool()
         async with pool.acquire() as conn:
             if rid is not None and data.get("action") == "delete":
@@ -557,7 +608,7 @@ class Web:
                                                                 "a rule needs a category")
                 if problem:
                     self.flash(request, "error", f"Not saved: {problem}.")
-                    return RedirectResponse("/categories#rules", status_code=303)
+                    return RedirectResponse(back, status_code=303)
                 cid = await conn.fetchval(
                     """INSERT INTO category (name) VALUES ($1)
                        ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id""", name)
@@ -571,7 +622,7 @@ class Web:
                            WHERE id = $1""", rid, cid, pattern, priority)
                 self.flash(request, "ok", f"Rule saved for {name}. Categories recomputed.")
             await categories.run(conn)
-        return RedirectResponse("/categories#rules", status_code=303)
+        return RedirectResponse(back, status_code=303)
 
     # -- card files
 
@@ -852,6 +903,14 @@ def fmt_kr0(value) -> str:
     return f"{round(float(value)):,}".replace(",", " ").replace("-", "−")
 
 
+def heat(value, peak) -> int:
+    """A cell's shade, 0 to 4: its share of the row's largest value.
+    Nothing spent (or money back) is unshaded."""
+    if not value or not peak or value <= 0 or peak <= 0:
+        return 0
+    return max(1, min(4, round(float(value) / float(peak) * 4)))
+
+
 def fmt_qty(value, unit=None) -> str:
     """A receipt quantity: a count for items, kilos with a decimal comma."""
     if value is None:
@@ -889,6 +948,7 @@ def create_app(secret: str | None = None, **kwargs) -> Starlette:
         Route("/eb/callback", web.eb_callback),
         Route("/upload", web.upload, methods=["GET", "POST"]),
         Route("/categories", web.categories_page),
+        Route("/categories/months", web.category_months),
         Route("/category", web.category_items),
         Route("/tax", web.tax_page),
         Route("/points", web.points_page),
