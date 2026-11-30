@@ -587,6 +587,44 @@ class Web:
                            months=[(m, by_month.get(m)) for m in range(1, 13)],
                            total=sum(i["spending"] for i in items), truncated=len(items) == 2000)
 
+    async def day_page(self, request: Request) -> Response:
+        """Everything booked on one day, across accounts and cards: spending
+        by category, income, and the moves that are neither; the day's
+        grocery receipts too."""
+        try:
+            day = date.fromisoformat(request.query_params.get("d") or "")
+        except ValueError:
+            return RedirectResponse("/", status_code=303)
+        pool = await self.pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                """SELECT id, account, booking_date, amount, original_amount, original_currency,
+                          description, counterparty, card_holder, kind, rule, category,
+                          coalesce(counterparty, split_part(description, ',', 1)) AS payee
+                   FROM report.transactions WHERE booking_date = $1
+                   ORDER BY (category IS NULL), account, id""", day)
+            groceries = await conn.fetch(
+                """SELECT batch_id, at, partner_name, store, amount, bonus, lines, paid_with
+                   FROM report.trumf_purchases
+                   WHERE day = $1 AND category = 'ACCRUAL' AND grocery ORDER BY at""", day)
+            before = await conn.fetchval(
+                "SELECT max(booking_date) FROM report.transactions WHERE booking_date < $1", day)
+            after = await conn.fetchval(
+                "SELECT min(booking_date) FROM report.transactions WHERE booking_date > $1", day)
+        spent = [r for r in rows if r["category"] is not None]
+        income = [r for r in rows if r["category"] is None and r["kind"] is None]
+        moves = [r for r in rows if r["kind"] is not None]
+        by_category: dict[str, list] = {}
+        for r in spent:
+            by_category.setdefault(r["category"], []).append(r)
+        return self.render(
+            request, "day.html", day=day, spent=spent, income=income, moves=moves,
+            categories=sorted(((c, -sum(r["amount"] for r in rs), len(rs))
+                               for c, rs in by_category.items()), key=lambda c: -c[1]),
+            spending=-sum(r["amount"] for r in spent),
+            earned=sum(r["amount"] for r in income),
+            groceries=groceries, before=before, after=after)
+
     async def category_rule_post(self, request: Request) -> Response:
         data = await self.form(request)
         rid = request.path_params.get("rid")
@@ -950,6 +988,7 @@ def create_app(secret: str | None = None, **kwargs) -> Starlette:
         Route("/categories", web.categories_page),
         Route("/categories/months", web.category_months),
         Route("/category", web.category_items),
+        Route("/day", web.day_page),
         Route("/tax", web.tax_page),
         Route("/points", web.points_page),
         Route("/groceries", web.trumf_page),

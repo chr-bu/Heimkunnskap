@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}{{ day.strftime('%d.%m.%Y') }} · Heimkunnskap{% endblock %}
+{% set KINDS = {"own_transfer": "Own move", "card_payment": "Card bill", "saving": "Saving",
+                "loan": "Loan", "reimbursement": "Expense paid back", "lending": "Lending"} %}
+{% macro account(r) -%}
+{{ r.account }}{% if r.card_holder %}<br><span class="muted">{{ r.card_holder|title }}</span>{% endif %}
+{%- endmacro %}
+{% macro foreign(r) -%}
+{% if r.original_currency and r.original_currency != "NOK" %}<br>
+<span class="muted">{{ r.original_amount|abs|kr }} {{ r.original_currency }}</span>{% endif %}
+{%- endmacro %}
+{% block content %}
+<p class="muted">{% if before %}<a href="/day?d={{ before.isoformat() }}">‹ {{ before.strftime('%d.%m.%Y') }}</a>{% endif %}
+  {% if before and after %} · {% endif %}
+  {% if after %}<a href="/day?d={{ after.isoformat() }}">{{ after.strftime('%d.%m.%Y') }} ›</a>{% endif %}</p>
+<h1>{{ day.strftime('%A %-d %B %Y') }}</h1>
+
+<section class="card" id="summary">
+  {% if spent or income or moves %}
+  <p class="viz-figures"><strong>{{ spending|kr }} kr</strong> spent in {{ spent|length }}
+    payment{{ "s" if spent|length != 1 }}{% if income %}, <strong>{{ earned|kr }} kr</strong> in{% endif %}.</p>
+  {% if categories %}
+  <table>
+    <tr><th>Category</th><th class="num">Spending</th><th class="num">Payments</th></tr>
+    {% for name, total, n in categories %}
+    <tr><td><a href="/category?name={{ name|urlencode }}&amp;year={{ day.year }}&amp;month={{ day.month }}">{{ name }}</a></td>
+      <td class="num">{{ total|kr }}</td><td class="num">{{ n }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+  {% else %}
+  <p>Nothing booked on this day.</p>
+  {% endif %}
+  <p class="muted">The day a payment is booked: a card purchase is usually booked on the day it
+    was made, a bank payment on the day it left the account.</p>
+</section>
+
+{% if spent %}
+<section class="card" id="spent">
+  <h2>Spending</h2>
+  <table>
+    <tr><th>Payee</th><th>Bank text</th><th>Account</th><th>Category</th><th class="num">Amount</th></tr>
+    {% for r in spent %}
+    <tr><td>{{ r.payee }}</td><td class="muted">{{ r.description }}</td><td>{{ account(r) }}</td>
+      <td><a href="/category?name={{ r.category|urlencode }}&amp;year={{ day.year }}&amp;month={{ day.month }}">{{ r.category }}</a></td>
+      <td class="num">{{ (-r.amount)|kr }}{{ foreign(r) }}</td></tr>
+    {% endfor %}
+  </table>
+  <p class="muted">Spending is positive; refunds are negative.</p>
+</section>
+{% endif %}
+
+{% if groceries %}
+<section class="card" id="groceries">
+  <h2>Grocery receipts</h2>
+  <table>
+    <tr><th>Time</th><th>Store</th><th class="num">Lines</th><th class="num">Amount</th><th>Paid with</th></tr>
+    {% for g in groceries %}
+    <tr><td>{{ (g.at|when)[11:] }}</td><td>{{ g.store }}</td><td class="num">{{ g.lines or "" }}</td>
+      <td class="num">{{ g.amount|kr }}</td><td>{{ g.paid_with or "" }}</td></tr>
+    {% endfor %}
+  </table>
+  <p class="muted"><a href="/groceries/month?m={{ day.strftime('%Y-%m') }}">{{ day.strftime('%B') }}'s groceries</a>
+    has each receipt's lines.</p>
+</section>
+{% endif %}
+
+{% if income %}
+<section class="card" id="income">
+  <h2>Income</h2>
+  <table>
+    <tr><th>From</th><th>Bank text</th><th>Account</th><th class="num">Amount</th></tr>
+    {% for r in income %}
+    <tr><td>{{ r.payee }}</td><td class="muted">{{ r.description }}</td><td>{{ account(r) }}</td>
+      <td class="num">{{ r.amount|kr }}{{ foreign(r) }}</td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endif %}
+
+{% if moves %}
+<section class="card" id="moves">
+  <h2>Moves, card bills, saving and loans</h2>
+  <table>
+    <tr><th>Text</th><th>Account</th><th>Kind</th><th class="num">Amount</th></tr>
+    {% for r in moves %}
+    <tr><td class="muted">{{ r.description }}</td><td>{{ account(r) }}</td>
+      <td>{{ KINDS.get(r.kind, r.kind) }}</td><td class="num">{{ r.amount|kr }}</td></tr>
+    {% endfor %}
+  </table>
+  <p class="muted">Not income or spending. As the bank shows them: money out is negative.</p>
+</section>
+{% endif %}
+{% endblock %}

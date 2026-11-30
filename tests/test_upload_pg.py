@@ -266,6 +266,26 @@ def test_categories_page_and_rules(web):
     assert none.status == 200 and "No spending in 1990" in none.text
     assert odd.status == 200
 
+    # A payment's date opens the day: everything booked that day
+    day = txn["booking_date"]
+    assert f'href="/day?d={day.isoformat()}"' in whole.text
+
+    async def days():
+        c = Client(app, client_ip="192.168.1.20")
+        return (await c.get(f"/day?d={day.isoformat()}"), await c.get("/day?d=1990-01-01"),
+                await c.get("/day?d=nonsense"))
+    one_day, quiet, nonsense = run(days())
+    assert one_day.status == 200 and day.strftime("%A") in one_day.text
+    assert "TESTKAFE" in one_day.text and "Eating out" in one_day.text
+    spent_that_day = run(conn.fetchval(
+        "SELECT -sum(amount) FROM report.transactions WHERE booking_date = $1 "
+        "AND category IS NOT NULL", day))
+    assert f"{spent_that_day:,.2f}".replace(",", " ").replace(".", ",") in one_day.text \
+        or f"{spent_that_day:,.2f}".replace(",", "\u00a0").replace(".", ",") in one_day.text
+    assert quiet.status == 200 and "Nothing booked on this day." in quiet.text
+    assert "1990" in quiet.text and "›" in quiet.text           # a link on to the next day
+    assert nonsense.status == 303
+
 
 def test_interest_netted_out_of_a_rammelan_payment(web):
     """The bank takes the month's interest out of a direct payment to the credit line;

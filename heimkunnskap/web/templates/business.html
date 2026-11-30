@@ -37,7 +37,7 @@
         <th class="num">Input VAT</th><th class="num">Cost excl. VAT</th><th>By</th><th></th></tr>
     {% for e in expenses %}
     <tr>
-      <td>{{ e.booking_date.strftime('%d.%m') }}</td>
+      <td><a href="/day?d={{ e.booking_date.isoformat() }}">{{ e.booking_date.strftime('%d.%m') }}</a></td>
       <td>{{ e.description[:50] }}{% if e.note %} <span class="muted">({{ e.note }})</span>{% endif %}</td>
       <td class="num">{{ e.cost|kr }}</td>
       <td class="num">{{ (e.share * 100)|round|int }} %</td>
@@ -77,7 +77,7 @@
     <tr><th>Date</th><th>Payee</th><th class="num">Amount</th><th>Tag</th></tr>
     {% for t in found %}
     <tr>
-      <td>{{ t.booking_date.strftime('%d.%m.%Y') }}</td>
+      <td><a href="/day?d={{ t.booking_date.isoformat() }}">{{ t.booking_date.strftime('%d.%m.%Y') }}</a></td>
       <td>{{ t.payee[:50] }} <span class="muted">{{ t.account }}</span></td>
       <td class="num">{{ t.amount|kr }}</td>
       <td>{% if t.tagged %}<span class="muted">tagged</span>{% else %}

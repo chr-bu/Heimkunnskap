@@ -44,7 +44,7 @@
     <tr><th>Date</th><th>Payee</th><th>Bank text</th><th>Account</th><th class="num">Amount</th><th>Rule</th></tr>
     {% for i in items %}
     <tr>
-      <td>{{ i.booking_date.strftime('%d.%m.%Y') }}</td>
+      <td><a href="/day?d={{ i.booking_date.isoformat() }}">{{ i.booking_date.strftime('%d.%m.%Y') }}</a></td>
       <td>{% if not payee %}<a href="{{ link(p=i.payee) }}">{{ i.payee }}</a>{% else %}{{ i.payee }}{% endif %}</td>
       <td class="muted">{{ i.description }}{% if i.reimbursed %} (the part paid back for an expense){% endif %}</td>
       <td>{{ i.account }}{% if i.card_holder %}<br><span class="muted">{{ i.card_holder|title }}</span>{% endif %}</td>
@@ -59,6 +59,7 @@
   <p>No payments.</p>
   {% endif %}
   <p class="muted">Spending is positive; refunds and money paid back are negative. A payment's category
-    comes from the first rule that matches it (Categories, Rules); change the rule to move it.</p>
+    comes from the first rule that matches it (<a href="/#rules">Rules</a>, on the overview);
+    change the rule to move it. Click a date for everything booked that day.</p>
 </section>
 {% endblock %}
