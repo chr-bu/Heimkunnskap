@@ -106,3 +106,20 @@ def test_seven_bit_names_only_where_the_bank_sends_them():
          "creditor": {"name": "Statens L}nekasse"}, "remittance_information": ["Giro"]}
     assert normalise_transaction(t, iso646_names=True)["counterparty"] == "Statens Lånekasse"
     assert normalise_transaction(t)["counterparty"] == "Statens L}nekasse"
+
+
+def test_dnb_tells_a_preliminary_text_from_the_final_one():
+    from heimkunnskap.banks import dnb
+    early = dnb.preliminary("Giro  1234, Eksempel Forsikring As, Avtalegiro")
+    final = dnb.preliminary("600000006 Giro, Eksempel Forsikring As, Avtalegiro")
+    assert early == (True, ("giro", "eksempel forsikring as"))
+    assert final == (False, ("giro", "eksempel forsikring as"))
+    # The rest of the text may differ; type and payee are what both share
+    assert dnb.preliminary("Lån  111111, Lån 1111.22.33333, Avdrag Kr 1.000,00")[1] == \
+        dnb.preliminary("Lån, Lån 1111.22.33333, Avdrag      Kr       1.000,00, Omk. Kr 65,00")[1]
+    assert dnb.preliminary("Kontoregulering  2001, Overføring Mellom Egne Konti")[0] is True
+    assert dnb.preliminary("1234567- Giro, Lånekassen, Efaktura") == (False, ("giro", "lånekassen"))
+    # Card purchases and other texts are neither
+    assert dnb.preliminary("Visa 100123 Kiwi 505 Sentrum") is None
+    assert banks.for_bank("DNB").preliminary is dnb.preliminary
+    assert banks.NO_PROFILE.preliminary is None

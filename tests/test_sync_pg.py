@@ -290,3 +290,56 @@ def test_losing_the_database_mid_sync_leaves_it_for_a_retry(env):
     assert again["errors"] == [] and again["accounts"] == 2
     assert not run(sync.sync_missed(conn, datetime(2026, 1, 1, tzinfo=timezone.utc)))
     assert alerts == []
+
+
+def test_a_final_version_replaces_the_preliminary_one(env):
+    """DNB sends a payment first as "Giro  1234, <payee>, ..." under one
+    reference, then as "<KID> Giro, <payee>, ..." under another: one payment."""
+    conn, eb, bank, alerts = env
+    consent_id = run(sync.register_session(conn, eb, "S1"))
+    consent = run(conn.fetchrow("SELECT * FROM consent WHERE id = $1", consent_id))
+    bank.page2 = []
+    bank.page1 = [
+        tx("1000.00", "2026-11-23", "Giro  1234, Eksempel Forsikring As, Avtalegiro", ref="P1"),
+        tx("2500.00", "2026-11-20", "Kontoregulering  2001, Overføring Mellom Egne Konti", ref="P2"),
+        tx("2500.00", "2026-11-20", "Kontoregulering  2002, Overføring Mellom Egne Konti", ref="P3")]
+    assert run(sync.sync_consent(conn, eb, consent, full=True))["added"] == 4
+    ledger = "SELECT id, external_ref, preliminary_ref, description, counterparty FROM txn " \
+             "WHERE description NOT LIKE 'Faktura%' ORDER BY id"
+    first = run(conn.fetch(ledger))
+    assert [r["external_ref"] for r in first] == ["P1", "P2", "P3"]
+
+    # Next night: the finals, and the preliminary one still sent once more
+    final = tx("1000.00", "2026-11-23", "600000006 Giro, Eksempel Forsikring As, Avtalegiro",
+               ref="F1")
+    final["creditor"] = {"name": "EKSEMPEL FORSIKRING AS"}
+    bank.page1 = [
+        bank.page1[0], final,
+        tx("2500.00", "2026-11-20", "Kontoregulering, Overføring Mellom Egne Konti", ref="F2"),
+        tx("2500.00", "2026-11-20", "Kontoregulering, Overføring Mellom Egne Konti", ref="F3")]
+    assert run(sync.sync_consent(conn, eb, consent))["added"] == 0
+    second = run(conn.fetch(ledger))
+    assert [r["id"] for r in second] == [r["id"] for r in first]
+    assert [(r["external_ref"], r["preliminary_ref"]) for r in second] == \
+        [("F1", "P1"), ("F2", "P2"), ("F3", "P3")]
+    assert second[0]["description"].startswith("600000006 Giro,")
+    assert second[0]["counterparty"] == "EKSEMPEL FORSIKRING AS"
+
+    # Both versions in one download; and a final that came before its
+    # preliminary version
+    bank.page1 = [
+        tx("450.00", "2026-11-16", "Giro  1236, Eksempel Kraft As, Avtalegiro", ref="P4"),
+        tx("450.00", "2026-11-16", "800000008 Giro, Eksempel Kraft As, Avtalegiro", ref="F4"),
+        tx("300.00", "2026-11-18", "700000007 Giro, Exempel Försäkringsaktiebolaget, "
+                                   "Avtalegiro", ref="F5")]
+    assert run(sync.sync_consent(conn, eb, consent))["added"] == 2
+    bank.page1 = [tx("300.00", "2026-11-18", "Giro  1237, Exempel Försäkringsaktiebolaget, "
+                                             "Avtalegiro, Exempel Fårsåkr.ab",
+                     ref="P5")]
+    assert run(sync.sync_consent(conn, eb, consent))["added"] == 0
+    third = run(conn.fetch(ledger))
+    assert [(r["external_ref"], r["preliminary_ref"]) for r in third[3:]] == \
+        [("F4", "P4"), ("F5", "P5")]
+    # Sent once more: still nothing new
+    assert run(sync.sync_consent(conn, eb, consent))["added"] == 0
+    assert len(run(conn.fetch(ledger))) == 5

@@ -23,8 +23,9 @@ def loan_split(description: str, amount_minor: int) -> tuple[int, int, int]:
     """(principal, interest, fees) of a loan payment, signed like the
     amount. An instalment's text holds the split ("Avdrag Kr 6.000,00,
     Renter Kr 3.935,00, Omk. Kr 65,00"); anything else, or parts that do
-    not add up to the amount, counts as principal. Since November 2026
-    the text leaves the fee out; a small remainder is then the fee."""
+    not add up to the amount, counts as principal. The preliminary
+    version of an instalment (see preliminary below) leaves the fee out;
+    a small remainder is then the fee."""
     m = INSTALMENT_PARTS.search(description or "")
     if m:
         principal, interest, fees = (_kr(m["principal"]), _kr(m["interest"]), _kr(m["fees"]))
@@ -35,6 +36,28 @@ def loan_split(description: str, amount_minor: int) -> tuple[int, int, int]:
             sign = -1 if amount_minor < 0 else 1
             return sign * principal, sign * interest, sign * fees
     return amount_minor, 0, 0
+
+
+# DNB sends a payment twice. For a day or so after it is booked it reads
+# "<type>  <number>, <payee>, ..." ("Giro  1234, Eksempel Forsikring As,
+# Avtalegiro"), with a reference of its own and no counterparty; then it
+# comes back final, under a new reference, as "[<KID> ]<type>, <payee>, ..."
+# ("600000006 Giro, Eksempel Forsikring As, Avtalegiro"), often with the
+# counterparty named. The type word and the payee are the same in both;
+# the rest of the text can differ (a tail dropped, a letter's case). Must
+# match sql/029_preliminary_versions.sql.
+PRELIMINARY = re.compile(r"^(?P<type>[^ ,0-9]+) {2,}[0-9]+, (?P<payee>[^,]*)")
+FINAL = re.compile(r"^(?:[0-9-]+ +)?(?P<type>[^ ,0-9]+), (?P<payee>[^,]*)")
+
+
+def preliminary(description: str) -> tuple[bool, tuple[str, str]] | None:
+    """(True, words) for a preliminary text, (False, words) for a final one,
+    None for anything else; words = (type, payee), lower case."""
+    for early, pattern in ((True, PRELIMINARY), (False, FINAL)):
+        m = pattern.match(description or "")
+        if m:
+            return early, (m["type"].lower(), " ".join(m["payee"].split()).lower())
+    return None
 
 
 # Words Norwegian fund names are built from ("Global Indeks A",
@@ -76,8 +99,8 @@ PROFILE = BankProfile(
         ("saving:sold", r"\bIndeks\b|^Verdipapir, |\btilbakekj[øo]p\b.*\baksje"
                         rf"|^[^,]*\b{FUND_WORDS}\b[^,]* Overf[øo]ring Innland, ")),
     dividend=re.compile(r"\bUtbytte\b", re.I),
-    # "Lån, Lån 1111.22.33333, ..." until October 2026; from November DNB
-    # puts a reference after the first word: "Lån  111111, Lån 1111.22.33333, ..."
+    # "Lån, Lån 1111.22.33333, ..."; the preliminary version puts a number
+    # after the first word: "Lån  111111, Lån 1111.22.33333, ..."
     loans=rules(
         ("loan:instalment", r"^Lån(?:\s+\d+)?,\s*Lån \d"),
         # The rammelån; payments to it are also saved as "Huslån"
@@ -89,4 +112,5 @@ PROFILE = BankProfile(
     ),
     loan_split=loan_split,
     iso646_names=True,
+    preliminary=preliminary,
 )

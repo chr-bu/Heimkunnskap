@@ -199,19 +199,100 @@ INSERT_TXN = """
 INSERT INTO txn (account_id, booking_date, value_date, amount_minor, currency,
                  original_amount, original_currency, exchange_rate, description,
                  counterparty, external_ref, fingerprint, batch_id, raw_record_id,
-                 card_holder, extra)
-SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb
+                 card_holder, extra, preliminary_ref)
+SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17
 WHERE NOT EXISTS (SELECT 1 FROM txn WHERE account_id = $1 AND fingerprint = $12)
 ON CONFLICT DO NOTHING
 RETURNING id
 """
 
+# The final version of a payment taking over its preliminary row: the row
+# keeps its id (and so its hand marks and tags), and remembers the
+# preliminary reference
+FINALISE_TXN = """
+UPDATE txn SET description = $2, counterparty = $3, external_ref = $4, fingerprint = $5,
+               value_date = coalesce($6, value_date), batch_id = $7, raw_record_id = $8,
+               preliminary_ref = coalesce(preliminary_ref, external_ref)
+WHERE id = $1
+"""
 
-async def insert_transactions(conn, account_id: int, batch_id: int, rows: list[dict]) -> int:
+
+async def _settle(conn, account_id: int, batch_id: int, rows: list[dict],
+                  preliminary) -> tuple[list[dict], int]:
+    """For a bank that sends a payment first in a preliminary wording and
+    later in its final one (BankProfile.preliminary): a final version
+    replaces the preliminary row of the same payment, and a preliminary
+    version of a payment already here is not stored again. Returns the
+    rows still to insert and how many rows were finalised."""
+    def key(r):
+        found = preliminary(r["description"])
+        if not found:
+            return None, None
+        early, words = found
+        return early, (_date(r["booking_date"]), r["amount_minor"], words)
+
+    keyed = [(r, *key(r)) for r in rows]
+    # Both versions in this download: the final one carries the
+    # preliminary reference and the preliminary one is dropped
+    waiting: dict[tuple, list[dict]] = {}
+    for r, early, k in keyed:
+        if early:
+            waiting.setdefault(k, []).append(r)
+    dropped = set()
+    for r, early, k in keyed:
+        if early is False and waiting.get(k):
+            p = waiting[k].pop(0)
+            dropped.add(id(p))
+            r["preliminary_ref"] = p.get("external_ref")
+
+    out, finalised = [], 0
+    for r, early, k in keyed:
+        if id(r) in dropped:
+            continue
+        if early is None:
+            out.append(r)
+            continue
+        ref = r.get("external_ref")
+        here = await conn.fetch(
+            """SELECT id, description, external_ref, preliminary_ref FROM txn
+               WHERE account_id = $1 AND booking_date = $2 AND amount_minor = $3
+               ORDER BY id""", account_id, k[0], k[1])
+        if ref and any(ref in (h["external_ref"], h["preliminary_ref"]) for h in here):
+            continue                                   # seen before
+        same = []
+        for h in here:
+            found = preliminary(h["description"])
+            if found and found[1] == k[2]:
+                same.append((found[0], h))
+        if early:
+            # The final version is already here and has taken no preliminary one
+            final = next((h for e, h in same if not e and h["preliminary_ref"] is None), None)
+            if final is None:
+                out.append(r)
+            elif ref:
+                await conn.execute("UPDATE txn SET preliminary_ref = $2 WHERE id = $1",
+                                   final["id"], ref)
+            continue
+        row = next((h for e, h in same if e), None)
+        if row is None:
+            out.append(r)
+            continue
+        await conn.execute(FINALISE_TXN, row["id"], r["description"], r.get("counterparty"),
+                           ref, r["fingerprint"], _date(r.get("value_date")), batch_id,
+                           r.get("raw_record_id"))
+        finalised += 1
+    return out, finalised
+
+
+async def insert_transactions(conn, account_id: int, batch_id: int, rows: list[dict],
+                              preliminary=None) -> int:
     """Insert normalised rows (with fingerprint and raw_record_id). Returns
-    how many were new."""
+    how many were new. preliminary: the bank profile's function telling a
+    payment's preliminary wording from its final one, when it has one."""
     added = 0
     async with conn.transaction():
+        if preliminary is not None:
+            rows, _ = await _settle(conn, account_id, batch_id, rows, preliminary)
         for r in rows:
             new_id = await conn.fetchval(
                 INSERT_TXN, account_id, _date(r["booking_date"]), _date(r.get("value_date")),
@@ -219,7 +300,8 @@ async def insert_transactions(conn, account_id: int, batch_id: int, rows: list[d
                 r.get("original_currency"), r.get("exchange_rate"), r["description"],
                 r.get("counterparty"), r.get("external_ref"), r["fingerprint"], batch_id,
                 r.get("raw_record_id"), r.get("card_holder"),
-                json.dumps(r["extra"], default=str) if r.get("extra") else None)
+                json.dumps(r["extra"], default=str) if r.get("extra") else None,
+                r.get("preliminary_ref"))
             if new_id is not None:
                 added += 1
     return added

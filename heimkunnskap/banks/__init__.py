@@ -69,6 +69,12 @@ class BankProfile:
     loan_split: Callable[[str, int], tuple[int, int, int]] = no_split
     # Counterparty names in 7-bit Norwegian ("L}nekassen")
     iso646_names: bool = False
+    # A bank that sends a payment first in a preliminary wording and later
+    # in its final one, under a new reference: a function telling the two
+    # apart. It returns (preliminary?, words both versions share) for a
+    # text in either wording, None for any other text. The final version
+    # then replaces the preliminary row (db.insert_transactions).
+    preliminary: Callable[[str], tuple[bool, tuple] | None] | None = None
     notes: tuple[str, ...] = field(default=())
 
 

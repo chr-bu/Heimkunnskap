@@ -207,7 +207,8 @@ async def sync_account(conn, eb: EnableBanking, account, consent_id: int, *, ful
                 break
         add_fingerprints(account["account_key"], rows)
         seen = len(rows)
-        added = await db.insert_transactions(conn, account["id"], batch, rows)
+        added = await db.insert_transactions(conn, account["id"], batch, rows,
+                                              preliminary=profile.preliminary)
 
         bal = await asyncio.to_thread(eb.balances, account["uid"])
         await db.store_raw(conn, batch, "balances", bal)
